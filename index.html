@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Jarvis, Asisten AI</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#06131f">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef7fb;--panel:#fff;--ink:#0a2233;--soft:#4a6778;--core:#0089b8;--hot:#b86e00;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#06131f;--panel:#0c2233;--ink:#d8f1ff;--soft:#8fb3c7;--core:#4fd8ff;--hot:#ffb547;color-scheme:dark}}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Chakra Petch',system-ui,sans-serif;background:var(--bg);color:var(--ink);height:100dvh;display:flex;flex-direction:column;align-items:center;padding:calc(12px + env(safe-area-inset-top)) 14px calc(12px + env(safe-area-inset-bottom));gap:10px}
+body>*{width:100%;max-width:560px}
+h1{font-size:1.3rem;letter-spacing:.3em;text-align:center}
+#reactor{width:132px;height:132px;flex:none;border-radius:50%;cursor:pointer;border:3px solid var(--core);color:var(--core);background:radial-gradient(circle,currentColor 0 18%,transparent 19% 30%,var(--panel) 31%);box-shadow:0 0 24px currentColor;position:relative}
+#reactor::after{content:"";position:absolute;inset:10px;border-radius:50%;border:10px dashed currentColor;opacity:.55}
+.listening#reactor{color:var(--hot);border-color:var(--hot);animation:pulse 1s infinite alternate}
+.thinking#reactor::after{animation:spin 2s linear infinite}
+.speaking#reactor{animation:pulse .5s infinite alternate}
+@keyframes pulse{to{transform:scale(1.07)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+#status{text-align:center;color:var(--soft)}
+#log{flex:1;min-height:80px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;font-family:system-ui,sans-serif}
+.msg{padding:9px 13px;border-radius:12px;background:var(--panel);align-self:flex-start;max-width:90%;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
+.me{align-self:flex-end;border:1px solid var(--core)}
+a{color:var(--core)}
+.row{display:flex;gap:8px}
+input,button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--core);border-radius:10px;padding:10px 12px}
+input[type=text],input[type=password]{flex:1;min-width:0;width:100%}
+details{color:var(--soft)}
+details>*{margin-top:8px}
+label{display:block}
+</style>
+</head>
+<body>
+<h1>JARVIS</h1>
+<div style="display:flex;justify-content:center"><button id="reactor" aria-label="Bicara dengan Jarvis"></button></div>
+<p id="status" role="status">Ketuk lingkaran untuk bicara</p>
+<div id="log" aria-live="polite"></div>
+<form id="form" class="row">
+  <input type="text" id="text" placeholder="Ketik perintah atau pertanyaan" autocomplete="off">
+  <button>Kirim</button>
+</form>
+<details id="settings">
+  <summary>Pengaturan</summary>
+  <input type="password" id="key" placeholder="Tempel kunci API Gemini" autocomplete="off">
+  <input type="text" id="name" placeholder="Nama panggilan Anda">
+  <label><input type="checkbox" id="voice" checked> Jawab dengan suara</label>
+  <div class="row"><button id="save" type="button">Simpan</button><button id="wipe" type="button">Hapus kunci</button></div>
+</details>
+<script>
+// Dicoba berurutan: bila satu model sibuk atau sudah dipensiunkan, pakai berikutnya
+const MODELS = ['gemini-3.8-flash','gemini-3.5-flash-lite','gemini-3.1-flash-lite','gemini-flash-latest'];
+const $ = id => document.getElementById(id);
+const mem = {};
+const store = {
+  get(k){ try { return localStorage.getItem(k) ?? mem[k] ?? ''; } catch { return mem[k] ?? ''; } },
+  set(k,v){ mem[k]=v; try { localStorage.setItem(k,v); } catch {} }
+};
+let history = [], busy = false, listening = false;
+
+function state(s, label){ $('reactor').className = s; $('status').textContent = label || 'Ketuk lingkaran untuk bicara'; }
+function add(text, me){
+  const d = document.createElement('div');
+  d.className = 'msg' + (me ? ' me' : ''); d.textContent = text;
+  $('log').append(d); $('log').scrollTop = $('log').scrollHeight;
+  return d;
+}
+function speak(text){
+  if (!('speechSynthesis' in window) || !$('voice').checked) return state('');
+  speechSynthesis.cancel();
+  const clean = text.replace(/https?:\/\/\S+/g,'').replace(/[*_#`>]/g,'');
+  const parts = clean.match(/[^.!?\n]+[.!?]*/g) || [clean];
+  const voice = speechSynthesis.getVoices().find(v => /^(id|in)([-_]|$)/i.test(v.lang));
+  state('speaking','Berbicara. Ketuk untuk berhenti');
+  parts.forEach((p,i) => {
+    const u = new SpeechSynthesisUtterance(p);
+    u.lang = 'id-ID'; if (voice) u.voice = voice;
+    if (i === parts.length-1) u.onend = u.onerror = () => { if (!busy && !listening) state(''); };
+    speechSynthesis.speak(u);
+  });
+}
+function reply(text){ add(text); speak(text); }
+function open_(url, label){
+  const box = add(label + '\n');
+  const a = document.createElement('a');
+  a.href = url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Ketuk di sini bila tidak terbuka';
+  box.append(a);
+  const w = window.open(url, '_blank'); if (w) w.opener = null;
+  speak(label);
+}
+
+const SITES = {youtube:'https://youtube.com',google:'https://google.com',whatsapp:'https://api.whatsapp.com/send',instagram:'https://instagram.com',gmail:'https://mail.google.com',maps:'https://maps.google.com'};
+
+// Perintah yang jalan tanpa AI. Mengembalikan true bila sudah ditangani.
+function command(raw){
+  const t = raw.toLowerCase().replace(/^(hai |halo |hey )?jarvis[,\s]*/,'').replace(/[.?!]+$/,'').trim();
+  const now = new Date(); let m;
+  if (/^(sekarang )?(jam|pukul) berapa( sekarang)?$/.test(t)) reply('Sekarang pukul ' + now.toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'}));
+  else if (/^(sekarang |hari ini )?(hari apa|tanggal berapa)( sekarang| hari ini)?$/.test(t)) reply('Hari ini ' + now.toLocaleDateString('id-ID',{weekday:'long',day:'numeric',month:'long',year:'numeric'}));
+  else if ((m = t.match(/^buka (youtube|google|whatsapp|instagram|gmail|maps)$/))) open_(SITES[m[1]], 'Membuka ' + m[1]);
+  else if ((m = t.match(/^putar (.+)/))) open_('https://www.youtube.com/results?search_query=' + encodeURIComponent(m[1]), 'Mencari ' + m[1] + ' di YouTube');
+  else if ((m = t.match(/^cari (.+?) di google$/))) open_('https://www.google.com/search?q=' + encodeURIComponent(m[1]), 'Mencari ' + m[1]);
+  else if ((m = t.match(/^(?:pasang |setel )?(?:timer|pengingat) (\d{1,3}) (detik|menit|jam)$/))) {
+    const ms = m[1] * {detik:1000,menit:60000,jam:3600000}[m[2]];
+    setTimeout(() => { reply('Waktu habis: ' + m[1] + ' ' + m[2]); navigator.vibrate?.(800); }, ms);
+    reply('Timer ' + m[1] + ' ' + m[2] + ' dimulai. Biarkan aplikasi tetap terbuka.');
+  }
+  else if ((m = t.match(/^catat (.+)/))) { store.set('notes', store.get('notes') + '• ' + m[1] + '\n'); reply('Sudah dicatat.'); }
+  else if (/^(lihat|baca) catatan$/.test(t)) reply(store.get('notes') || 'Belum ada catatan.');
+  else if (t === 'hapus catatan') { store.set('notes',''); reply('Catatan dihapus.'); }
+  else if (t === 'hapus obrolan') { history = []; $('log').textContent = ''; reply('Obrolan dibersihkan.'); }
+  else return false;
+  return true;
+}
+
+async function askAI(text){
+  const key = store.get('key');
+  if (!key) { $('settings').open = true; return 'Kunci API belum diisi. Tempel di Pengaturan, lalu Simpan.'; }
+  const system = 'Kamu Jarvis, asisten pribadi yang sopan dan cekatan. Jawab dalam bahasa pengguna (utamakan Indonesia), ringkas, tanpa markdown. Panggil pengguna "' + (store.get('name') || 'Tuan') + '". Waktu sekarang: ' + new Date().toLocaleString('id-ID');
+  const turn = {role:'user', parts:[{text}]};
+  let status = 0;
+  for (const model of MODELS) {
+    try {
+      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+        method:'POST',
+        headers:{'Content-Type':'application/json','x-goog-api-key':key},
+        body:JSON.stringify({system_instruction:{parts:[{text:system}]}, contents:[...history, turn]}),
+        signal:AbortSignal.timeout(30000)
+      });
+      const data = await r.json().catch(() => ({}));
+      status = r.status;
+      if (r.ok) {
+        const out = (data.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('').trim();
+        if (!out) continue;
+        history = [...history, turn, {role:'model', parts:[{text:out}]}].slice(-12);
+        return out;
+      }
+      if (status === 401 || status === 403 || (status === 400 && /api.?key/i.test(data.error?.message))) return 'Kunci API ditolak. Buat kunci baru di Google AI Studio, lalu simpan lagi.';
+    } catch { status = 0; }
+  }
+  if (status === 429) return 'Batas gratis tercapai. Tunggu sebentar, atau coba lagi besok.';
+  if (!status) return 'Tidak bisa terhubung. Periksa internet Anda.';
+  return 'Server AI sedang bermasalah (kode ' + status + '). Coba lagi nanti.';
+}
+
+async function handle(text){
+  text = text.trim();
+  if (!text || busy) return;
+  add(text, true);
+  if (command(text)) return;
+  busy = true; state('thinking','Berpikir…');
+  const answer = await askAI(text);
+  busy = false; reply(answer);
+}
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec;
+if (SR) {
+  rec = new SR(); rec.lang = 'id-ID';
+  rec.onresult = e => { listening = false; state(''); handle(e.results[0][0].transcript); };
+  rec.onerror = e => {
+    const why = {'not-allowed':'Izin mikrofon ditolak. Aktifkan di pengaturan situs.','no-speech':'Tidak terdengar suara. Coba lagi.','audio-capture':'Mikrofon tidak ditemukan.','network':'Pengenalan suara butuh internet.'};
+    if (e.error !== 'aborted') add(why[e.error] || 'Suara tidak tersedia (' + e.error + '). Silakan ketik.');
+  };
+  rec.onend = () => { listening = false; if ($('reactor').className === 'listening') state(''); };
+}
+$('reactor').onclick = () => {
+  if (busy) return;
+  if (window.speechSynthesis?.speaking) { speechSynthesis.cancel(); return state(''); }
+  if (!rec) return add('Browser ini tidak mendukung input suara. Pakai Chrome, atau ketik perintah.');
+  if (listening) return rec.stop();
+  window.speechSynthesis?.speak(new SpeechSynthesisUtterance(''));
+  try { rec.start(); listening = true; state('listening','Mendengarkan…'); } catch {}
+};
+$('form').onsubmit = e => { e.preventDefault(); if (busy) return; handle($('text').value); $('text').value = ''; };
+$('key').value = store.get('key'); $('name').value = store.get('name');
+$('voice').checked = store.get('voice') !== 'off';
+$('voice').onchange = () => { store.set('voice', $('voice').checked ? 'on' : 'off'); if (!$('voice').checked) window.speechSynthesis?.cancel(); };
+$('save').onclick = () => { store.set('key',$('key').value.trim()); store.set('name',$('name').value.trim()); $('settings').open = false; reply('Pengaturan disimpan. Saya siap.'); };
+$('wipe').onclick = () => { store.set('key',''); $('key').value = ''; add('Kunci dihapus dari perangkat ini.'); };
+add('Halo, saya Jarvis. Coba: "jam berapa", "buka YouTube", "putar lagu santai", "timer 5 menit", "catat beli susu", atau tanyakan apa saja.');
+</script>
+</body>
+</html>
